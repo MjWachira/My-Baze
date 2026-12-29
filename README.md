@@ -25,7 +25,6 @@ The token is embedded in the APK for this local development build. Before distri
 - Launcher entry for Android phones and Android TV
 - Selectable film cards and a featured title panel
 - Popular movie metadata and posters from TMDB
-- Playback is intentionally not wired until an authorized source is selected
 
 ## Next slices
 
