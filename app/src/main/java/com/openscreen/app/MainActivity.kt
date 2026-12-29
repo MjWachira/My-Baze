@@ -20,14 +20,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +88,7 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
     var selected by remember { mutableStateOf<Movie?>(null) }
     var detailMovie by remember { mutableStateOf<Movie?>(null) }
     var showAddons by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -127,45 +143,64 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compact = maxWidth < 600.dp
                 val currentDetail = detailMovie
-                if (showAddons) {
-                    AddonsScreen(compact) { showAddons = false }
-                } else if (currentDetail != null) {
-                    MovieDetails(currentDetail, compact) { detailMovie = null }
-                } else {
-                    BrowseScreen(
-                        compact = compact,
-                        sections = sectionsForTab(activeTab, movieSections, seriesSections),
-                        activeTab = activeTab,
-                        selected = selected,
-                        loading = loading,
-                        status = status,
-                        tokenIsSet = token.isNotBlank(),
-                        searchQuery = searchQuery,
-                        searchResults = searchResults,
-                        searching = searching,
-                        onSearchChange = { searchQuery = it },
-                        onSelect = { selected = it },
-                        onOpenDetails = { detailMovie = it },
-                        onTabChange = { tab ->
-                            activeTab = tab
-                            val sections = sectionsForTab(tab, movieSections, seriesSections)
-                            selected = sections.firstOrNull()?.movies?.firstOrNull()
-                        },
-                        onOpenMenu = { showMenu = true },
-                        onRetry = { reloadVersion++ },
-                    )
-                    if (showMenu) {
-                        NavigationDrawer(
-                            compact = compact,
-                            onClose = { showMenu = false },
-                            onChooseTab = { tab ->
-                                activeTab = tab
-                                val sections = sectionsForTab(tab, movieSections, seriesSections)
-                                selected = sections.firstOrNull()?.movies?.firstOrNull()
-                                showMenu = false
-                            },
-                            onAddons = { showMenu = false; showAddons = true },
-                        )
+                val pageKey = when {
+                    showAbout -> "about"
+                    showAddons -> "addons"
+                    currentDetail != null -> "detail-${currentDetail.type}-${currentDetail.id}"
+                    else -> "browse"
+                }
+                AnimatedContent(
+                    targetState = pageKey,
+                    transitionSpec = {
+                        (fadeIn(tween(420, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(420, easing = FastOutSlowInEasing)) { it / 24 }) togetherWith
+                            (fadeOut(tween(300, easing = FastOutSlowInEasing)) +
+                                slideOutVertically(tween(300, easing = FastOutSlowInEasing)) { -it / 24 })
+                    },
+                    label = "page-transition",
+                ) { page ->
+                    when {
+                        page == "about" -> AboutAppScreen(compact) { showAbout = false }
+                        page == "addons" -> AddonsScreen(compact) { showAddons = false }
+                        page.startsWith("detail-") && detailMovie != null -> MovieDetails(detailMovie!!, compact) { detailMovie = null }
+                        else -> {
+                            BrowseScreen(
+                                compact = compact,
+                                sections = sectionsForTab(activeTab, movieSections, seriesSections),
+                                activeTab = activeTab,
+                                selected = selected,
+                                loading = loading,
+                                status = status,
+                                tokenIsSet = token.isNotBlank(),
+                                searchQuery = searchQuery,
+                                searchResults = searchResults,
+                                searching = searching,
+                                onSearchChange = { searchQuery = it },
+                                onSelect = { selected = it },
+                                onOpenDetails = { detailMovie = it },
+                                onTabChange = { tab ->
+                                    activeTab = tab
+                                    val sections = sectionsForTab(tab, movieSections, seriesSections)
+                                    selected = sections.firstOrNull()?.movies?.firstOrNull()
+                                },
+                                onOpenMenu = { showMenu = true },
+                                onRetry = { reloadVersion++ },
+                            )
+                            if (showMenu) {
+                                NavigationDrawer(
+                                    compact = compact,
+                                    onClose = { showMenu = false },
+                                    onChooseTab = { tab ->
+                                        activeTab = tab
+                                        val sections = sectionsForTab(tab, movieSections, seriesSections)
+                                        selected = sections.firstOrNull()?.movies?.firstOrNull()
+                                        showMenu = false
+                                    },
+                                    onAddons = { showMenu = false; showAddons = true },
+                                    onAbout = { showMenu = false; showAbout = true },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -205,83 +240,162 @@ private fun BrowseScreen(
     onOpenMenu: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 18.dp else 28.dp, vertical = if (compact) 14.dp else 22.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("☰", Modifier.clickable(onClick = onOpenMenu).padding(end = 10.dp), color = Color(0xFFB4F0C0), fontSize = 24.sp)
-            Text("MY ", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Black, fontSize = if (compact) 18.sp else 20.sp, letterSpacing = 2.sp)
-            Text("BAZE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (compact) 18.sp else 20.sp, letterSpacing = 2.sp)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (compact) "DISCOVER" else "DISCOVER     LIBRARY     SETTINGS",
-                color = Color(0xFFB9C0C4), fontSize = if (compact) 10.sp else 12.sp, letterSpacing = 1.sp,
-                maxLines = 1, overflow = TextOverflow.Clip,
-            )
-        }
-        Spacer(Modifier.height(if (compact) 14.dp else 18.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            CatalogTabButton("ALL", selected = activeTab == CatalogTab.All, compact = compact) { onTabChange(CatalogTab.All) }
-            CatalogTabButton("MOVIES", selected = activeTab == CatalogTab.Movies, compact = compact) { onTabChange(CatalogTab.Movies) }
-            CatalogTabButton("SERIES", selected = activeTab == CatalogTab.Series, compact = compact) { onTabChange(CatalogTab.Series) }
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            label = { Text("Search movies and series") },
-            placeholder = { Text("Type a title…") },
-        )
-        if (searchQuery.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            Text(if (searching) "Searching…" else "Search results", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-            if (!searching && searchResults.isEmpty() && searchQuery.length >= 2) {
-                Text("No matches found.", color = Color(0xFF9BA5AA), fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("☰", Modifier.clickable(onClick = onOpenMenu).padding(end = 7.dp), color = Color(0xFFB4F0C0), fontSize = 24.sp)
+                Text("MY ", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Black, fontSize = if (compact) 16.sp else 20.sp, letterSpacing = 1.5.sp)
+                Text("BAZE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (compact) 16.sp else 20.sp, letterSpacing = 1.5.sp)
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 5.dp)) {
-                items(searchResults, key = { "search-${it.type}-${it.id}" }) { item ->
-                    MovieCard(item, compact, isSelected = false) { onSelect(item); onOpenDetails(item) }
-                }
-            }
-        }
-        Spacer(Modifier.height(if (compact) 22.dp else 30.dp))
-        selected?.let { movie -> Hero(movie, compact) { onOpenDetails(movie) } }
-            ?: CatalogMessage(status = if (loading) "Loading movie sections…" else status)
-
-        if (sections.isNotEmpty()) {
-            sections.forEach { section ->
-                Spacer(Modifier.height(if (compact) 20.dp else 25.dp))
-                Text(section.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 19.sp else 21.sp)
-                Spacer(Modifier.height(11.dp))
-                if (section.movies.isEmpty()) {
-                    Text("No titles available right now.", color = Color(0xFF9BA5AA), fontSize = 13.sp)
-                } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp), contentPadding = PaddingValues(vertical = 5.dp)) {
-                        items(section.movies, key = { "${section.title}-${it.id}" }) { movie ->
-                            MovieCard(movie, compact, isSelected = movie.id == selected?.id) {
-                                onSelect(movie)
-                                onOpenDetails(movie)
-                            }
-                        }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !compact || !searchExpanded,
+                    modifier = Modifier,
+                    enter = fadeIn(tween(320, easing = FastOutSlowInEasing)) + slideInVertically(tween(320, easing = FastOutSlowInEasing)) { -it / 5 },
+                    exit = fadeOut(tween(240, easing = FastOutSlowInEasing)) + slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 5 },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        InlineTab("ALL", activeTab == CatalogTab.All, compact) { onTabChange(CatalogTab.All) }
+                        InlineTab("MOVIES", activeTab == CatalogTab.Movies, compact) { onTabChange(CatalogTab.Movies) }
+                        InlineTab("SERIES", activeTab == CatalogTab.Series, compact) { onTabChange(CatalogTab.Series) }
                     }
                 }
             }
-        } else if (loading) {
-            Spacer(Modifier.height(20.dp))
-            Text(if (activeTab == CatalogTab.Movies) "Fetching movie categories…" else "Fetching TV series categories…", color = Color(0xFF9BA5AA), fontSize = 14.sp)
+            SearchField(
+                query = searchQuery,
+                onChange = onSearchChange,
+                compact = compact,
+                expanded = searchExpanded,
+                onExpandedChange = { searchExpanded = it },
+                modifier = Modifier.width(if (searchExpanded) { if (compact) 158.dp else 240.dp } else 42.dp)
+                    .animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing)),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        AnimatedVisibility(
+            visible = searchQuery.isNotBlank(),
+            enter = fadeIn(tween(360, easing = FastOutSlowInEasing)) + slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 12 },
+            exit = fadeOut(tween(260, easing = FastOutSlowInEasing)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it / 12 },
+            modifier = Modifier.animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing)),
+        ) {
+            Column {
+                Spacer(Modifier.height(12.dp))
+                Text(if (searching) "Searching…" else "Search results", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                if (!searching && searchResults.isEmpty() && searchQuery.length >= 2) {
+                    Text("No matches found.", color = Color(0xFF9BA5AA), fontSize = 13.sp)
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 5.dp)) {
+                    items(searchResults, key = { "search-${it.type}-${it.id}" }) { item ->
+                        MovieCard(item, compact, isSelected = false) { onSelect(item); onOpenDetails(item) }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !compact || searchQuery.isBlank(),
+            enter = fadeIn(tween(400, easing = FastOutSlowInEasing)) + slideInVertically(tween(400, easing = FastOutSlowInEasing)) { it / 20 },
+            exit = fadeOut(tween(280, easing = FastOutSlowInEasing)) + slideOutVertically(tween(280, easing = FastOutSlowInEasing)) { it / 20 },
+            modifier = Modifier.animateContentSize(animationSpec = tween(400, easing = FastOutSlowInEasing)),
+        ) {
+            Column {
+                Spacer(Modifier.height(if (compact) 22.dp else 30.dp))
+                selected?.let { movie -> Hero(movie, compact) }
+                    ?: CatalogMessage(status = if (loading) "Loading movie sections…" else status)
+                if (sections.isNotEmpty()) {
+                    sections.forEach { section ->
+                        Spacer(Modifier.height(if (compact) 20.dp else 25.dp))
+                        Text(section.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 19.sp else 21.sp)
+                        Spacer(Modifier.height(11.dp))
+                        if (section.movies.isEmpty()) {
+                            Text("No titles available right now.", color = Color(0xFF9BA5AA), fontSize = 13.sp)
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp), contentPadding = PaddingValues(vertical = 5.dp)) {
+                                items(section.movies, key = { "${section.title}-${it.id}" }) { movie ->
+                                    MovieCard(movie, compact, isSelected = movie.id == selected?.id) {
+                                        onSelect(movie)
+                                        onOpenDetails(movie)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (loading) {
+                    Spacer(Modifier.height(20.dp))
+                    Text(if (activeTab == CatalogTab.Movies) "Fetching movie categories…" else "Fetching TV series categories…", color = Color(0xFF9BA5AA), fontSize = 14.sp)
+                }
+            }
         }
         if (status != null && tokenIsSet) {
             Spacer(Modifier.height(12.dp))
             FocusButton("RETRY", onRetry)
         }
         Spacer(Modifier.height(if (compact) 28.dp else 42.dp))
-        Text("This product uses the TMDB API but is not endorsed or certified by TMDB.", color = Color(0xFF8E989E), fontSize = 11.sp)
-        Spacer(Modifier.height(6.dp))
-        Text("Movie and series details and posters by TMDB. Playback sources are not connected yet.", color = Color(0xFF8E989E), fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun SearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    compact: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var collapseAfterClear by remember { mutableStateOf(false) }
+    LaunchedEffect(query, collapseAfterClear) {
+        if (query.isBlank() && collapseAfterClear) {
+            kotlinx.coroutines.delay(2_000)
+            onExpandedChange(false)
+            collapseAfterClear = false
+        }
+    }
+    LaunchedEffect(expanded, query) {
+        if (expanded) {
+            kotlinx.coroutines.delay(5_000)
+            onExpandedChange(false)
+        }
+    }
+    Box(modifier.height(if (expanded) 54.dp else 42.dp), contentAlignment = Alignment.CenterEnd) {
+        if (expanded) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { value ->
+                    onExpandedChange(true)
+                    collapseAfterClear = value.isEmpty() && query.isNotEmpty()
+                    onChange(value)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                placeholder = { Text(if (compact) "Search…" else "Search movies and series", maxLines = 1) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) Text("×", Modifier.clickable { collapseAfterClear = true; onChange("") }.padding(horizontal = 12.dp), color = Color(0xFFB9C0C4), fontSize = 22.sp)
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color(0xFFE4EBEE),
+                    cursorColor = Color(0xFFB4F0C0),
+                    focusedBorderColor = Color(0xFFB4F0C0),
+                    unfocusedBorderColor = Color(0xFF536067),
+                    focusedPlaceholderColor = Color(0xFF9BA5AA),
+                    unfocusedPlaceholderColor = Color(0xFF9BA5AA),
+                ),
+            )
+        } else {
+            Box(
+                Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF20272B))
+                    .border(1.dp, Color(0xFF536067), RoundedCornerShape(12.dp)).clickable { onExpandedChange(true) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("⌕", color = Color(0xFFB4F0C0), fontSize = 27.sp)
+            }
+        }
     }
 }
 
@@ -291,6 +405,7 @@ private fun NavigationDrawer(
     onClose: () -> Unit,
     onChooseTab: (CatalogTab) -> Unit,
     onAddons: () -> Unit,
+    onAbout: () -> Unit,
 ) {
     Row(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f))) {
         Column(
@@ -304,8 +419,39 @@ private fun NavigationDrawer(
             DrawerItem("Series", onClose) { onChooseTab(CatalogTab.Series) }
             Spacer(Modifier.height(16.dp))
             DrawerItem("Add-ons", onClose, onAddons)
+            DrawerItem("About app", onClose, onAbout)
         }
         Spacer(Modifier.weight(1f).fillMaxSize().clickable(onClick = onClose))
+    }
+}
+
+@Composable
+private fun InlineTab(label: String, selected: Boolean, compact: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier.clickable(onClick = onClick).padding(horizontal = if (compact) 2.dp else 6.dp, vertical = 8.dp),
+        color = if (selected) Color(0xFFB4F0C0) else Color(0xFFB9C0C4),
+        fontSize = if (compact) 10.sp else 12.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun AboutAppScreen(compact: Boolean, onBack: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
+            .padding(horizontal = if (compact) 20.dp else 42.dp, vertical = 24.dp),
+    ) {
+        BackArrowButton(onBack)
+        Spacer(Modifier.height(24.dp))
+        Text("About My Baze", color = Color.White, fontSize = if (compact) 28.sp else 36.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+        Text("Movie and series details and posters are provided by TMDB.", color = Color(0xFFD8E0E3), fontSize = 15.sp)
+        Spacer(Modifier.height(8.dp))
+        Text("This product uses the TMDB API but is not endorsed or certified by TMDB.", color = Color(0xFFB9C0C4), fontSize = 13.sp)
+        Spacer(Modifier.height(18.dp))
+        Text("Playback sources are not connected yet.", color = Color(0xFFB4F0C0), fontSize = 14.sp)
     }
 }
 
@@ -326,10 +472,10 @@ private fun AddonsScreen(compact: Boolean, onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var addonUrls by remember { mutableStateOf(prefs.getStringSet("urls", emptySet()).orEmpty().toList().sorted()) }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 18.dp else 36.dp, vertical = 24.dp),
     ) {
-        FocusButton("← BACK", onBack)
+        BackArrowButton(onBack)
         Spacer(Modifier.height(24.dp))
         Text("Your Add-ons", color = Color.White, fontSize = if (compact) 28.sp else 36.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -401,7 +547,7 @@ private fun CatalogTabButton(label: String, selected: Boolean, compact: Boolean,
 }
 
 @Composable
-private fun Hero(movie: Movie, compact: Boolean, onDetails: () -> Unit) {
+private fun Hero(movie: Movie, compact: Boolean) {
     Box(
         Modifier.fillMaxWidth().height(if (compact) 205.dp else 260.dp).clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF315A70)),
@@ -420,15 +566,6 @@ private fun Hero(movie: Movie, compact: Boolean, onDetails: () -> Unit) {
                 Text(movie.title, color = Color.White, fontSize = if (compact) 28.sp else 36.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(5.dp))
                 Text(movie.description, color = Color(0xFFE2E8E8), fontSize = if (compact) 12.sp else 14.sp, maxLines = if (compact) 2 else 3, overflow = TextOverflow.Ellipsis)
-            }
-            if (!compact) {
-                Spacer(Modifier.width(20.dp))
-                FocusButton("VIEW DETAILS", onDetails)
-            }
-        }
-        if (compact) {
-            Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
-                FocusButton("DETAILS", onDetails)
             }
         }
     }
@@ -451,14 +588,14 @@ private fun MovieCard(movie: Movie, compact: Boolean, isSelected: Boolean, onCli
             }
         }
         Spacer(Modifier.height(7.dp))
-        Text(movie.title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(movie.title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = if (compact) 12.sp else 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, minLines = 2)
         Text("${movie.year}  •  ${movie.genre}", color = Color(0xFF9BA5AA), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Clip)
     }
 }
 
 @Composable
 private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())) {
         Box(
             Modifier.fillMaxWidth().height(if (compact) 330.dp else 520.dp)
                 .background(Color(0xFF23333A)),
@@ -471,7 +608,7 @@ private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
                 Modifier.fillMaxSize().padding(horizontal = if (compact) 20.dp else 48.dp, vertical = if (compact) 18.dp else 32.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                FocusButton("← BACK", onBack)
+                BackArrowButton(onBack)
                 Column {
                     Text("${movie.type}  •  ${movie.year}  •  ${movie.genre}", color = Color(0xFFD8E6E9), fontSize = if (compact) 12.sp else 15.sp, letterSpacing = 1.sp)
                     Spacer(Modifier.height(8.dp))
@@ -486,6 +623,19 @@ private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Text("Playback source not connected yet.", color = Color(0xFFB4F0C0), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
+    }
+}
+
+@Composable
+private fun BackArrowButton(onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(46.dp).onFocusChanged { focused = it.isFocused }.focusable().clickable(onClick = onClick)
+            .clip(RoundedCornerShape(23.dp))
+            .background(Color.Transparent),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("←", color = if (focused) Color.White else Color(0xFFB4F0C0), fontSize = 25.sp, fontWeight = FontWeight.Bold)
     }
 }
 
