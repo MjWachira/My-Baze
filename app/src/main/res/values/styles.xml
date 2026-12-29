@@ -1,0 +1,15 @@
+<resources>
+    <style name="Theme.MyBaze" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#B4F0C0</item>
+        <item name="android:navigationBarColor">#101316</item>
+        <item name="android:statusBarColor">#101316</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.MyBaze.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#10000F</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/my_baze_splash</item>
+        <item name="postSplashScreenTheme">@style/Theme.MyBaze</item>
+    </style>
+</resources>
