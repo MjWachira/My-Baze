@@ -8,8 +8,8 @@
     </style>
 
     <style name="Theme.MyBaze.Starting" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#10000F</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/my_baze_splash</item>
+        <item name="windowSplashScreenBackground">#101316</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/transparent_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.MyBaze</item>
     </style>
 </resources>

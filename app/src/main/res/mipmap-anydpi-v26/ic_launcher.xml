@@ -1,4 +1,4 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/launcher_background" />
-    <foreground android:drawable="@drawable/my_baze_cinema" />
+    <foreground android:drawable="@drawable/my_baze_icon_foreground" />
 </adaptive-icon>

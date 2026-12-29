@@ -1,6 +1,15 @@
 package com.mybaze.app
 
+import android.app.Activity
 import android.os.Bundle
+import android.os.SystemClock
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -29,7 +38,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
@@ -37,7 +51,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
@@ -59,12 +79,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.foundation.Image
 import coil.compose.AsyncImage
 
 class MainActivity : ComponentActivity() {
@@ -79,9 +105,16 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class CatalogTab { All, Movies, Series }
+private data class AppPage(
+    val route: String,
+    val movie: Movie? = null,
+    val tab: CatalogTab = CatalogTab.All,
+    val featuredMovie: Movie? = null,
+)
 
 @Composable
 private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
+    var showStartupSplash by remember { mutableStateOf(true) }
     var movieSections by remember { mutableStateOf(emptyList<CatalogSection>()) }
     var seriesSections by remember { mutableStateOf(emptyList<CatalogSection>()) }
     var activeTab by remember { mutableStateOf(CatalogTab.All) }
@@ -122,8 +155,15 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
     }
 
     LaunchedEffect(token, reloadVersion) {
+        val isStartup = reloadVersion == 0
+        if (isStartup) onInitialLoadFinished()
+        val startedAt = SystemClock.elapsedRealtime()
         loadCatalog()
-        onInitialLoadFinished()
+        if (isStartup) {
+            val timeLeft = (1_500L - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(0L)
+            if (timeLeft > 0) kotlinx.coroutines.delay(timeLeft)
+            showStartupSplash = false
+        }
     }
     LaunchedEffect(searchQuery, token) {
         val query = searchQuery.trim()
@@ -143,32 +183,45 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val compact = maxWidth < 600.dp
                 val currentDetail = detailMovie
-                val pageKey = when {
-                    showAbout -> "about"
-                    showAddons -> "addons"
-                    currentDetail != null -> "detail-${currentDetail.type}-${currentDetail.id}"
-                    else -> "browse"
+                val targetPage = when {
+                    showAbout -> AppPage("about")
+                    showAddons -> AppPage("addons")
+                    currentDetail != null -> AppPage("detail", currentDetail)
+                    else -> AppPage("browse", tab = activeTab, featuredMovie = selected)
                 }
                 AnimatedContent(
-                    targetState = pageKey,
+                    targetState = targetPage,
                     transitionSpec = {
-                        (fadeIn(tween(420, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(420, easing = FastOutSlowInEasing)) { it / 24 }) togetherWith
-                            (fadeOut(tween(300, easing = FastOutSlowInEasing)) +
-                                slideOutVertically(tween(300, easing = FastOutSlowInEasing)) { -it / 24 })
+                        if (initialState.route == "browse" && targetState.route == "browse") {
+                            val direction = if (targetState.tab.ordinal > initialState.tab.ordinal) 1 else -1
+                            (fadeIn(tween(380, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(380, easing = FastOutSlowInEasing)) { direction * it / 8 }) togetherWith
+                                (fadeOut(tween(280, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { -direction * it / 8 })
+                        } else {
+                            (fadeIn(tween(420, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(420, easing = FastOutSlowInEasing)) { it / 24 }) togetherWith
+                                (fadeOut(tween(300, easing = FastOutSlowInEasing)) +
+                                    slideOutVertically(tween(300, easing = FastOutSlowInEasing)) { -it / 24 })
+                        }
                     },
                     label = "page-transition",
                 ) { page ->
                     when {
-                        page == "about" -> AboutAppScreen(compact) { showAbout = false }
-                        page == "addons" -> AddonsScreen(compact) { showAddons = false }
-                        page.startsWith("detail-") && detailMovie != null -> MovieDetails(detailMovie!!, compact) { detailMovie = null }
+                        page.route == "about" -> AboutAppScreen(compact) { showAbout = false }
+                        page.route == "addons" -> AddonsScreen(compact) { showAddons = false }
+                        page.route == "detail" && page.movie != null -> MovieDetails(
+                            movie = page.movie,
+                            compact = compact,
+                            token = token,
+                            onBack = { detailMovie = null },
+                        )
                         else -> {
                             BrowseScreen(
                                 compact = compact,
-                                sections = sectionsForTab(activeTab, movieSections, seriesSections),
-                                activeTab = activeTab,
-                                selected = selected,
+                                sections = sectionsForTab(page.tab, movieSections, seriesSections),
+                                activeTab = page.tab,
+                                selected = page.featuredMovie,
                                 loading = loading,
                                 status = status,
                                 tokenIsSet = token.isNotBlank(),
@@ -203,6 +256,84 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
                         }
                     }
                 }
+                AnimatedVisibility(
+                    visible = showStartupSplash,
+                    enter = fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(520, easing = FastOutSlowInEasing)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    StartupSplash()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartupSplash() {
+    var titleVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(420)
+        titleVisible = true
+    }
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val density = LocalDensity.current
+    val startOffset = with(density) { screenWidth.toPx() + 80.dp.toPx() }
+    val transition = rememberInfiniteTransition(label = "camera-sweep")
+    val cameraOffset by transition.animateFloat(
+        initialValue = startOffset,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 2_600
+                startOffset at 0
+                0f at 1_050
+                0f at 2_250
+            },
+        ),
+        label = "camera-position",
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.12f,
+        targetValue = 0.32f,
+        animationSpec = infiniteRepeatable(animation = tween(1_100, easing = FastOutSlowInEasing)),
+        label = "camera-glow",
+    )
+
+    Box(Modifier.fillMaxSize().background(Color(0xFF101316)), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(62.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(56.dp).graphicsLayer {
+                            translationX = cameraOffset
+                            alpha = glow
+                        }.clip(CircleShape).background(Color(0xFFB4F0C0)),
+                    )
+                    Image(
+                        painter = painterResource(R.drawable.my_baze_logo),
+                        contentDescription = "My Baze cinema camera",
+                        modifier = Modifier.size(58.dp).graphicsLayer { translationX = cameraOffset },
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                AnimatedVisibility(
+                    visible = titleVisible,
+                    enter = fadeIn(tween(650, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(650, easing = FastOutSlowInEasing)) { it / 5 },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("MY ", color = Color(0xFFB4F0C0), fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                        Text("BAZE", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            AnimatedVisibility(
+                visible = titleVisible,
+                enter = fadeIn(tween(700, delayMillis = 180, easing = FastOutSlowInEasing)),
+            ) {
+                Text("MOVIES  ·  SERIES", color = Color(0xFF929DA2), fontSize = 11.sp, letterSpacing = 3.sp)
             }
         }
     }
@@ -242,16 +373,56 @@ private fun BrowseScreen(
 ) {
     var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize()
+            .pointerInput(activeTab, searchExpanded) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var distanceX = 0f
+                    var distanceY = 0f
+                    var childConsumedGesture = down.isConsumed
+                    var pointer = down
+                    do {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) childConsumedGesture = true
+                        val movement = change.positionChange()
+                        distanceX += movement.x
+                        distanceY += movement.y
+                        pointer = change
+                    } while (pointer.pressed)
+                    val threshold = 72.dp.toPx()
+                    if (!childConsumedGesture && !searchExpanded && kotlin.math.abs(distanceX) > threshold && kotlin.math.abs(distanceX) > kotlin.math.abs(distanceY) * 1.35f) {
+                        val nextTab = when {
+                            distanceX < 0f && activeTab == CatalogTab.All -> CatalogTab.Movies
+                            distanceX < 0f && activeTab == CatalogTab.Movies -> CatalogTab.Series
+                            distanceX > 0f && activeTab == CatalogTab.Series -> CatalogTab.Movies
+                            distanceX > 0f && activeTab == CatalogTab.Movies -> CatalogTab.All
+                            else -> activeTab
+                        }
+                        if (nextTab != activeTab) onTabChange(nextTab)
+                    }
+                }
+            }
+            .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 18.dp else 28.dp, vertical = if (compact) 14.dp else 22.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("☰", Modifier.clickable(onClick = onOpenMenu).padding(end = 7.dp), color = Color(0xFFB4F0C0), fontSize = 24.sp)
+                Image(
+                    painter = painterResource(R.drawable.my_baze_logo),
+                    contentDescription = "My Baze logo",
+                    modifier = Modifier.size(if (compact) 25.dp else 30.dp),
+                )
+                Spacer(Modifier.width(4.dp))
                 Text("MY ", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Black, fontSize = if (compact) 16.sp else 20.sp, letterSpacing = 1.5.sp)
                 Text("BAZE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (compact) 16.sp else 20.sp, letterSpacing = 1.5.sp)
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.then(if (!compact || !searchExpanded) Modifier.weight(1f) else Modifier.width(0.dp))
+                    .animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing)),
+                contentAlignment = Alignment.Center,
+            ) {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !compact || !searchExpanded,
                     modifier = Modifier,
@@ -271,8 +442,12 @@ private fun BrowseScreen(
                 compact = compact,
                 expanded = searchExpanded,
                 onExpandedChange = { searchExpanded = it },
-                modifier = Modifier.width(if (searchExpanded) { if (compact) 158.dp else 240.dp } else 42.dp)
-                    .animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing)),
+                modifier = if (compact && searchExpanded) {
+                    Modifier.weight(1f).animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing))
+                } else {
+                    Modifier.width(if (searchExpanded) 240.dp else 42.dp)
+                        .animateContentSize(animationSpec = tween(360, easing = FastOutSlowInEasing))
+                },
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -412,8 +587,26 @@ private fun NavigationDrawer(
             Modifier.width(if (compact) 280.dp else 360.dp).fillMaxSize()
                 .background(Color(0xFF171D21)).padding(horizontal = 22.dp, vertical = 26.dp),
         ) {
-            Text("MY BAZE", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-            Spacer(Modifier.height(28.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF20292D))
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.my_baze_logo),
+                    contentDescription = "My Baze logo",
+                    modifier = Modifier.size(44.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Row {
+                        Text("MY ", color = Color(0xFFB4F0C0), fontSize = 21.sp, fontWeight = FontWeight.Black, letterSpacing = 1.4.sp)
+                        Text("BAZE", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                    }
+                    Text("MOVIES  ·  SERIES", color = Color(0xFF9BA5AA), fontSize = 10.sp, letterSpacing = 1.1.sp)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
             DrawerItem("All", onClose) { onChooseTab(CatalogTab.All) }
             DrawerItem("Movies", onClose) { onChooseTab(CatalogTab.Movies) }
             DrawerItem("Series", onClose) { onChooseTab(CatalogTab.Series) }
@@ -594,7 +787,58 @@ private fun MovieCard(movie: Movie, compact: Boolean, isSelected: Boolean, onCli
 }
 
 @Composable
-private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
+private fun MovieDetails(movie: Movie, compact: Boolean, token: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var trailerUrl by remember(movie.id, movie.type) { mutableStateOf<String?>(null) }
+    var trailerLoading by remember(movie.id, movie.type) { mutableStateOf(true) }
+    var trailerMessage by remember(movie.id, movie.type) { mutableStateOf<String?>(null) }
+    val isSeries = movie.type == "TV Series"
+    var seasons by remember(movie.id) { mutableStateOf(emptyList<TvSeason>()) }
+    var selectedSeason by remember(movie.id) { mutableIntStateOf(1) }
+    var episodes by remember(movie.id) { mutableStateOf(emptyList<TvEpisode>()) }
+    var episodesLoading by remember(movie.id) { mutableStateOf(isSeries) }
+    var episodesMessage by remember(movie.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(movie.id, movie.type, token) {
+        trailerLoading = true
+        trailerMessage = null
+        if (token.isBlank()) {
+            trailerMessage = "Set your TMDB token to load the trailer."
+        } else {
+            try {
+                trailerUrl = TmdbCatalogRepository(token).trailerUrl(movie)
+                if (trailerUrl == null) trailerMessage = "No trailer is available for this title."
+            } catch (_: Exception) {
+                trailerMessage = "Trailer information could not be loaded."
+            }
+        }
+        trailerLoading = false
+    }
+    LaunchedEffect(movie.id, token) {
+        if (isSeries && token.isNotBlank()) {
+            try {
+                seasons = TmdbCatalogRepository(token).tvSeasons(movie)
+                seasons.firstOrNull { it.number == 1 }?.let { selectedSeason = it.number }
+                    ?: seasons.firstOrNull()?.let { selectedSeason = it.number }
+            } catch (_: Exception) {
+                episodesMessage = "Episode information could not be loaded."
+            }
+        }
+    }
+    LaunchedEffect(movie.id, selectedSeason, token) {
+        if (isSeries && token.isNotBlank()) {
+            episodesLoading = true
+            episodesMessage = null
+            episodes = emptyList()
+            try {
+                episodes = TmdbCatalogRepository(token).tvEpisodes(movie, selectedSeason)
+                if (episodes.isEmpty()) episodesMessage = "No episodes are listed for this season."
+            } catch (_: Exception) {
+                episodesMessage = "Episode information could not be loaded."
+            } finally {
+                episodesLoading = false
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())) {
         Box(
             Modifier.fillMaxWidth().height(if (compact) 330.dp else 520.dp)
@@ -611,6 +855,10 @@ private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
                 BackArrowButton(onBack)
                 Column {
                     Text("${movie.type}  •  ${movie.year}  •  ${movie.genre}", color = Color(0xFFD8E6E9), fontSize = if (compact) 12.sp else 15.sp, letterSpacing = 1.sp)
+                    movie.rating?.let { rating ->
+                        Spacer(Modifier.height(6.dp))
+                        Text("TMDB ★ ${"%.1f".format(rating)} / 10", color = Color(0xFFB4F0C0), fontSize = if (compact) 13.sp else 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(movie.title, color = Color.White, fontSize = if (compact) 32.sp else 52.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
@@ -620,10 +868,172 @@ private fun MovieDetails(movie: Movie, compact: Boolean, onBack: () -> Unit) {
             Text("Overview", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(movie.description.ifBlank { "No overview is available for this title yet." }, color = Color(0xFFD0D7DA), fontSize = if (compact) 14.sp else 17.sp)
-            Spacer(Modifier.height(20.dp))
-            Text("Playback source not connected yet.", color = Color(0xFFB4F0C0), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (isSeries) {
+                Spacer(Modifier.height(24.dp))
+                Text("Episodes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(5.dp))
+                Text("Episode playback is not connected yet.", color = Color(0xFF9BA5AA), fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                if (seasons.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                        items(seasons, key = { "season-${movie.id}-${it.number}" }) { season ->
+                            CatalogTabButton(
+                                label = season.name,
+                                selected = selectedSeason == season.number,
+                                compact = compact,
+                                onClick = { selectedSeason = season.number },
+                            )
+                        }
+                    }
+                }
+                when {
+                    episodesLoading -> Text("Loading episodes…", color = Color(0xFFB4F0C0), fontSize = 14.sp)
+                    episodesMessage != null -> Text(episodesMessage.orEmpty(), color = Color(0xFF9BA5AA), fontSize = 14.sp)
+                    else -> episodes.forEach { episode ->
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1B2327)).padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.width(if (compact) 94.dp else 128.dp).height(if (compact) 58.dp else 76.dp)
+                                        .clip(RoundedCornerShape(7.dp)).background(Color(0xFF315A70)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (episode.stillUrl != null) {
+                                        AsyncImage(
+                                            model = episode.stillUrl,
+                                            contentDescription = "Still from ${episode.name}",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop,
+                                        )
+                                    } else {
+                                        Text("E${episode.number.toString().padStart(2, '0')}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "S${selectedSeason.toString().padStart(2, '0')} · E${episode.number.toString().padStart(2, '0')}  ${episode.name}",
+                                        color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 14.sp else 16.sp,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(episode.airDate, color = Color(0xFFB4F0C0), fontSize = 12.sp)
+                                }
+                            }
+                            if (episode.overview.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(episode.overview, color = Color(0xFFB9C0C4), fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            if (trailerUrl != null) {
+                Text("Trailer", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                EmbeddedTrailer(trailerUrl!!, compact)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Open in YouTube",
+                    Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl))) }.padding(vertical = 8.dp),
+                    color = Color(0xFFB4F0C0), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                )
+            } else if (trailerLoading) {
+                Text("Finding trailer…", color = Color(0xFFB4F0C0), fontSize = 14.sp)
+            } else {
+                Text(trailerMessage ?: "No trailer is available for this title.", color = Color(0xFF9BA5AA), fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Playback source not connected yet.", color = Color(0xFF9BA5AA), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
     }
+}
+
+@Composable
+private fun EmbeddedTrailer(url: String, compact: Boolean) {
+    val context = LocalContext.current
+    val videoId = Uri.parse(url).getQueryParameter("v") ?: return
+    AndroidView(
+        modifier = Modifier.fillMaxWidth().height(if (compact) 220.dp else 400.dp)
+            .clip(RoundedCornerShape(14.dp)).background(Color.Black),
+        factory = { viewContext ->
+            WebView(viewContext).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                webViewClient = WebViewClient()
+                val activity = context.findActivity()
+                webChromeClient = activity?.let { FullscreenTrailerChromeClient(it) } ?: WebChromeClient()
+                val html = """
+                    <!doctype html>
+                    <html style="width:100%;height:100%"><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"></head>
+                    <body style="width:100%;height:100%;margin:0;background:#000;overflow:hidden">
+                    <iframe src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com"
+                      title="Movie trailer" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+                    </body></html>
+                """.trimIndent()
+                loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { webView ->
+            (webView.webChromeClient as? FullscreenTrailerChromeClient)?.exitFullscreen()
+            webView.stopLoading()
+            webView.destroy()
+        },
+    )
+}
+
+private class FullscreenTrailerChromeClient(private val activity: Activity) : WebChromeClient() {
+    private var customView: View? = null
+    private var customViewCallback: CustomViewCallback? = null
+    private var previousSystemUiVisibility: Int = 0
+
+    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+        if (customView != null) {
+            callback.onCustomViewHidden()
+            return
+        }
+        val decor = activity.window.decorView as ViewGroup
+        customView = view
+        customViewCallback = callback
+        previousSystemUiVisibility = decor.systemUiVisibility
+        @Suppress("DEPRECATION")
+        run {
+            decor.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                )
+        }
+        decor.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    override fun onHideCustomView() = exitFullscreen()
+
+    fun exitFullscreen() {
+        val view = customView ?: return
+        (activity.window.decorView as ViewGroup).removeView(view)
+        @Suppress("DEPRECATION")
+        run { activity.window.decorView.systemUiVisibility = previousSystemUiVisibility }
+        customView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+    }
+}
+
+private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

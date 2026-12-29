@@ -9,6 +9,11 @@ data class Movie(
     val posterUrl: String?,
     val backdropUrl: String?,
     val type: String = "Movie",
+    val rating: Double? = null,
 )
 
 data class CatalogSection(val title: String, val movies: List<Movie>)
+
+data class TvSeason(val number: Int, val name: String, val episodeCount: Int)
+
+data class TvEpisode(val number: Int, val name: String, val airDate: String, val overview: String, val stillUrl: String?)
