@@ -10,10 +10,19 @@ data class Movie(
     val backdropUrl: String?,
     val type: String = "Movie",
     val rating: Double? = null,
+    val sourceAddonManifest: String? = null,
+    val sourceItemId: String? = null,
 )
 
 data class CatalogSection(val title: String, val movies: List<Movie>)
 
 data class TvSeason(val number: Int, val name: String, val episodeCount: Int)
 
-data class TvEpisode(val number: Int, val name: String, val airDate: String, val overview: String, val stillUrl: String?)
+data class TvEpisode(
+    val number: Int,
+    val name: String,
+    val airDate: String,
+    val overview: String,
+    val stillUrl: String?,
+    val seasonNumber: Int = 1,
+)

@@ -9,6 +9,24 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class TmdbCatalogRepository(private val readAccessToken: String) {
+    suspend fun externalImdbId(movie: Movie): String? = withContext(Dispatchers.IO) {
+        val mediaType = if (movie.type == "TV Series") "tv" else "movie"
+        val connection = URL("https://api.themoviedb.org/3/$mediaType/${movie.id}/external_ids")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 12_000
+            connection.readTimeout = 12_000
+            connection.setRequestProperty("Authorization", "Bearer $readAccessToken")
+            connection.setRequestProperty("accept", "application/json")
+            if (connection.responseCode !in 200..299) return@withContext null
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(body).optString("imdb_id").takeUnless { it.isBlank() || it == "null" }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     suspend fun search(query: String): List<Movie> = withContext(Dispatchers.IO) {
         val encoded = java.net.URLEncoder.encode(query, Charsets.UTF_8.name())
         val connection = URL("https://api.themoviedb.org/3/search/multi?query=$encoded&include_adult=false&language=en-US&page=1")
@@ -140,6 +158,7 @@ class TmdbCatalogRepository(private val readAccessToken: String) {
                     overview = episode.optString("overview"),
                     stillUrl = episode.optString("still_path").takeUnless { it.isBlank() || it == "null" }
                         ?.let { "https://image.tmdb.org/t/p/w500$it" },
+                    seasonNumber = seasonNumber,
                 )
             }
     }

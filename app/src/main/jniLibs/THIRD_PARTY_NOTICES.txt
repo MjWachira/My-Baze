@@ -1,0 +1,47 @@
+stream-server native library
+----------------------------
+The ARMv7 and ARM64 builds of libstream_server.so are from the public
+StremioMobile 1.2.4 release APKs. The release pins the stream-server source at:
+https://github.com/perpetus/stream-server/tree/368666eb09f9c4849a7df7f2a6a8b26171f24cfb
+
+ARMv7 SHA-256:
+A97474114611EF92BADF71B31FE71873D202EFC9BC8FF83978B58F867B554EDD
+
+ARM64 SHA-256:
+B6B99C1C6F544AA1F26BD36F1927B1439370FD16561C6547FAC5353AF7065336
+
+MIT License
+Copyright (c) 2025 perpetus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+LibVLC for Android
+------------------
+This application includes VideoLAN LibVLC Android 3.6.5, distributed under
+the GNU Lesser General Public License, version 2.1 (LGPL-2.1).
+
+Project and corresponding source:
+https://code.videolan.org/videolan/vlc-android/
+https://code.videolan.org/videolan/libvlcjni/
+
+License text:
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+The LibVLC library is linked as a separate Android library. Its source and
+license terms are available from VideoLAN at the links above.
