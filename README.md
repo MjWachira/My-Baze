@@ -19,6 +19,15 @@ Open this folder in Android Studio and let it sync the Gradle project. Run the `
 
 The token is embedded in the APK for this local development build. Before distributing the app, move TMDB requests behind a backend so the token is not shipped in the client.
 
+## Sample Add-ons for Testing
+
+You can use the following Stremio-compatible add-on manifests in the app's Add-ons screen:
+
+- **Torrentio**  
+  `https://torrentio.strem.fun/manifest.json`
+- **Torrentio Lite**  
+  `https://torrentio.strem.fun/lite/manifest.json`
+
 ## Current scope
 
 - Kotlin + Jetpack Compose UI
