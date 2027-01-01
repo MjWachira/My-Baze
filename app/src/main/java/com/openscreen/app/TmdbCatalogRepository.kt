@@ -71,9 +71,9 @@ class TmdbCatalogRepository(private val readAccessToken: String) {
     }
 
     suspend fun movieSections(): List<CatalogSection> = coroutineScope {
-        val nowPlaying = async(Dispatchers.IO) { fetchMedia("movie/now_playing", isSeries = false) }
+        val nowPlaying = async(Dispatchers.IO) { fetchMedia("movie/now_playing", isSeries = false, isInCinemas = true) }
         val upcoming = async(Dispatchers.IO) { fetchMedia("movie/upcoming", isSeries = false) }
-        val popular = async(Dispatchers.IO) { fetchMedia("movie/popular", isSeries = false) }
+        val popular = async(Dispatchers.IO) { fetchMedia("trending/movie/week", isSeries = false) }
         val topRated = async(Dispatchers.IO) { fetchMedia("movie/top_rated", isSeries = false) }
         listOf(
             CatalogSection("Popular", popular.await()),
@@ -86,7 +86,7 @@ class TmdbCatalogRepository(private val readAccessToken: String) {
     suspend fun seriesSections(): List<CatalogSection> = coroutineScope {
         val airingToday = async(Dispatchers.IO) { fetchMedia("tv/airing_today", isSeries = true) }
         val onTv = async(Dispatchers.IO) { fetchMedia("tv/on_the_air", isSeries = true) }
-        val popular = async(Dispatchers.IO) { fetchMedia("tv/popular", isSeries = true) }
+        val popular = async(Dispatchers.IO) { fetchMedia("trending/tv/week", isSeries = true) }
         val topRated = async(Dispatchers.IO) { fetchMedia("tv/top_rated", isSeries = true) }
         listOf(
             CatalogSection("Popular Series", popular.await()),
@@ -182,7 +182,7 @@ class TmdbCatalogRepository(private val readAccessToken: String) {
         }
     }
 
-    private suspend fun fetchMedia(endpoint: String, isSeries: Boolean): List<Movie> = withContext(Dispatchers.IO) {
+    private suspend fun fetchMedia(endpoint: String, isSeries: Boolean, isInCinemas: Boolean = false): List<Movie> = withContext(Dispatchers.IO) {
         val connection = URL("https://api.themoviedb.org/3/$endpoint?language=en-US&page=1")
             .openConnection() as HttpURLConnection
         try {
@@ -220,6 +220,7 @@ class TmdbCatalogRepository(private val readAccessToken: String) {
                             backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
                             type = if (isSeries) "TV Series" else "Movie",
                             rating = item.optDouble("vote_average").takeIf { it > 0.0 },
+                            isInCinemas = isInCinemas,
                         ),
                     )
                 }

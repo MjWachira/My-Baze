@@ -1,36 +1,34 @@
-# Slow Network, 1080p Quality Cap & File Size Heuristics Implementation Plan
+# Pre-Playback Network Speed Probe & Bitrate Matcher Plan
 
-Optimize ExoPlayer buffering/timeouts and enhance stream auto-selection to cap maximum quality at **1080p**, parse and evaluate **file sizes** (preferring balanced sizes over giant remuxes), and support dynamic quality adjustment.
+Add a fast pre-playback network speed test that measures real-time download bandwidth, calculates required video bitrates based on file sizes, and selects the optimal candidate stream matched to the user's current network capacity.
 
 ## Proposed Changes
 
-### `StremioAddonRepository.kt`
+### Network Speed & Bitrate Probe Engine
 
-#### [MODIFY] [StremioAddonRepository.kt](file:///C:/Users/Wachira/Desktop/Johnny/Projects/My Baze/app/src/main/java/com/openscreen/app/StremioAddonRepository.kt)
-- **File Size Parsing**:
-  - Extract file size from stream titles/descriptions (e.g., `2.1 GB`, `850 MB`, `4.2GB`) and store as `fileSizeMb: Float?`.
-- **Quality Capping (Max 1080p)**:
-  - Filter out or deprioritize `4K` / `2160p` / `REMUX` streams when Auto Play is used, capping the maximum preferred quality at `1080p`.
+#### [NEW] [NetworkSpeedProbe.kt](file:///C:/Users/Wachira/Desktop/Johnny/Projects/My Baze/app/src/main/java/com/openscreen/app/NetworkSpeedProbe.kt)
+- Implement `NetworkSpeedProbe`:
+  - Performs a 1-second background HTTP speed measurement to calculate real-time network download bandwidth in Mbps (`measuredMbps`).
+  - Implements `calculateEstimatedBitrateMbps(fileSizeMb: Float, durationMinutes: Int = 110)`:
+    $$\text{Bitrate (Mbps)} = \frac{\text{File Size (MB)} \times 8}{\text{Duration (seconds)}}$$
+- Implements `rankStreamsForNetwork(streams: List<AddonStream>, measuredMbps: Float)`:
+  - Filters & ranks streams to ensure `estimatedBitrate <= measuredMbps * 0.85` (with a 15% safety buffer).
+  - On slow networks ($< 2 \text{ Mbps}$): Prioritizes 480p/720p light files ($< 1.5 \text{ GB}$) with high seeders.
+  - On fast networks ($> 8 \text{ Mbps}$): Prioritizes 1080p and Debrid instant streams.
 
 ---
 
-### `MainActivity.kt`
+### UI & Player Integration
 
 #### [MODIFY] [MainActivity.kt](file:///C:/Users/Wachira/Desktop/Johnny/Projects/My Baze/app/src/main/java/com/openscreen/app/MainActivity.kt)
-- **Balanced Auto-Play Ranking (`rankAutoPlayCandidates`)**:
-  - Prioritize `1080p` (balanced file size 1GB–3.5GB) and `720p` / `480p` with strong seeder counts.
-  - Exclude files > 6 GB to prevent slow network choking.
-- **ExoPlayer Buffering & Network Timeouts**:
-  - Tune `DefaultLoadControl` (`bufferForPlaybackMs = 1,200ms`, `maxBufferMs = 90,000ms`).
-  - Increase HTTP data source and torrent piece timeouts (`PIECE_TIMEOUT_MS = 300,000L`).
+- Integrate `NetworkSpeedProbe` into the Auto-Play launch flow.
+- Show live speed test feedback on screen during Auto Play preparation:
+  * *"Measuring network speed…"* $\rightarrow$ *"Speed: 4.8 Mbps · Selected 720p (1.4 GB, 45 seeders)"*
 
----
+## User Review Required
 
-### `TorrentPlaybackEngine.kt`
-
-#### [MODIFY] [TorrentPlaybackEngine.kt](file:///C:/Users/Wachira/Desktop/Johnny/Projects/My Baze/app/src/main/java/com/openscreen/app/TorrentPlaybackEngine.kt)
-- **Extended Timeouts for Slow Networks**:
-  - Increase `PIECE_TIMEOUT_MS` to `300_000L` (5 mins).
+> [!IMPORTANT]
+> The pre-playback network test takes approximately 1 second before playback starts to accurately measure your connection and select a stream that will play without buffering.
 
 ## Verification Plan
 
@@ -38,5 +36,6 @@ Optimize ExoPlayer buffering/timeouts and enhance stream auto-selection to cap m
 - Build and assemble debug APK via `./gradlew :app:assembleDebug`.
 
 ### Manual Verification
-- Test Auto Play on titles with mixed qualities.
-- Verify that `4K` streams are skipped, `1080p`/`720p`/`480p` streams with balanced file sizes are prioritized, and playback is resilient on slow networks.
+- Tap **Auto Play** on a movie or episode.
+- Observe the real-time speed measurement readout (e.g. `Measuring connection speed… 5.2 Mbps`).
+- Verify that the stream selected matches your connection speed (light files for slow connections, high quality for fast connections).

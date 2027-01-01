@@ -109,14 +109,17 @@ class TorrentPlaybackEngine(context: Context) {
             lastStatusAt = 0L
             while (!torrentHandle.havePiece(firstPiece) && System.currentTimeMillis() < firstPieceDeadline) {
                 val now = System.currentTimeMillis()
-                if (now - lastStatusAt >= 1_000) {
+                val torrentStatus = runCatching { torrentHandle.status(true) }.getOrNull()
+                val peerText = torrentStatus?.numPeers()?.let { "$it peers" } ?: "searching for peers"
+                val rate = torrentStatus?.downloadRate()?.let { " · ${it / 1024} KB/s" }.orEmpty()
+                val totalPiecesToBuf = (headEndPiece - firstPiece + 1).coerceAtLeast(1)
+                val havePieces = (firstPiece..headEndPiece).count { torrentHandle.havePiece(it) }
+                val pct = ((havePieces.toFloat() / totalPiecesToBuf) * 100f).coerceIn(0f, 99f)
+                if (now - lastStatusAt >= 500) {
                     lastStatusAt = now
-                    val torrentStatus = runCatching { torrentHandle.status(true) }.getOrNull()
-                    val peerText = torrentStatus?.numPeers()?.let { "$it peers" } ?: "searching for peers"
-                    val rate = torrentStatus?.downloadRate()?.let { " · ${it / 1024} KB/s" }.orEmpty()
-                    withContext(Dispatchers.Main) { onStatus("Buffering first video chunk · $peerText$rate") }
+                    withContext(Dispatchers.Main) { onStatus("Buffering ${pct.toInt()}% · $peerText$rate") }
                 }
-                kotlinx.coroutines.delay(250)
+                kotlinx.coroutines.delay(150)
             }
             if (!torrentHandle.havePiece(firstPiece)) {
                 error("Peers were found, but the first video chunk did not arrive. Try a source with more seeders.")
@@ -341,8 +344,8 @@ class TorrentPlaybackEngine(context: Context) {
     private companion object {
         const val HEAD_TAIL_BYTES = 5 * 1024 * 1024L
         const val METADATA_TIMEOUT_MS = 60_000L
-        const val FIRST_PIECE_TIMEOUT_MS = 60_000L
-        const val PIECE_TIMEOUT_MS = 180_000L
+        const val FIRST_PIECE_TIMEOUT_MS = 90_000L
+        const val PIECE_TIMEOUT_MS = 300_000L
     }
 }
 

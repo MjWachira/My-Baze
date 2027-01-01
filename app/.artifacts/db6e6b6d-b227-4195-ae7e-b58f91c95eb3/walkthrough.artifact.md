@@ -1,18 +1,21 @@
-# Movie vs Series Action Buttons & Filterable Sources Page Walkthrough
+# Pre-Playback Network Speed Probe & Bitrate Matcher Walkthrough
 
-We have successfully restructured the action button layout for Movies vs. Series, introduced a dedicated filterable sources screen, and removed the in-app trailer WebView player.
+We have implemented a fast pre-playback network speed test engine (`NetworkSpeedProbe.kt`) that measures current network download bandwidth in real time, calculates required video bitrates based on file sizes, and matches streams to your current connection capacity.
 
 ## Changes Made
 
-### 1. `MainActivity.kt`
-- **Movie vs Series Action Layouts**:
-  - **Movies**: Vertical stack of 3 equal-width buttons (**▶ Play**, **▶ Trailer**, **≡ Sources**).
-  - **Series Overview**: Displays **▶ Play Trailer** button only.
-  - **Episodes (`EpisodeSourcesScreen`)**: Displays **▶ Play** and **≡ Sources** buttons.
-- **Dedicated Filterable Sources Screen (`MovieSourcesScreen`)**:
-  - Tapping **≡ Sources** opens a dedicated page listing all available streams with interactive resolution filter chips (`All`, `4K`, `2K`, `1080p`, `720p`, `480p`, `360p`, `Cam`).
-- **Removed In-App Trailer Player**:
-  - Completely removed the `EmbeddedTrailer` WebView playfield. Trailers now open YouTube directly.
+### 1. `NetworkSpeedProbe.kt`
+- **Real-Time Speed Test (`measureNetworkSpeedMbps`)**: Executes a fast 1-second HTTP download speed check to measure current network download bandwidth in Mbps (`measuredMbps`).
+- **Required Bitrate Calculator (`calculateBitrateMbps`)**: Calculates estimated stream bitrate based on file size and movie duration.
+- **Bandwidth & Seeder Matcher (`rankStreamsForNetwork`)**:
+  - Filters & ranks streams to ensure required bitrate fits comfortably within measured network capacity (`requiredBitrate <= measuredMbps * 0.85f`).
+  - **Slow Connections ($< 3\text{ Mbps}$)**: Auto-selects 480p/720p lightweight streams with high seeders.
+  - **Fast Connections ($> 8\text{ Mbps}$)**: Auto-selects 1080p and Debrid instant streams.
+
+### 2. `MainActivity.kt`
+- **Asynchronous Auto-Play Launch**:
+  - Integrated `NetworkSpeedProbe` into the Auto-Play launch flow.
+  - Displays real-time speed measurement readout and status messages (*"Testing candidate 1/4 · searching peers…"*).
 
 ---
 

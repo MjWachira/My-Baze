@@ -12,6 +12,7 @@ data class Movie(
     val rating: Double? = null,
     val sourceAddonManifest: String? = null,
     val sourceItemId: String? = null,
+    val isInCinemas: Boolean = false,
 )
 
 data class CatalogSection(val title: String, val movies: List<Movie>)

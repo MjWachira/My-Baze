@@ -15,6 +15,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.util.Locale
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -39,6 +42,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -135,14 +139,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private suspend fun rankAutoPlayCandidates(streams: List<AddonStream>): List<AddonStream> {
+    if (streams.isEmpty()) return emptyList()
+    val measuredMbps = NetworkSpeedProbe.measureNetworkSpeedMbps()
+    return NetworkSpeedProbe.rankStreamsForNetwork(streams, measuredMbps).take(6)
+}
+
 private enum class CatalogTab { All, Movies, Series }
 private data class AppPage(
     val route: String,
     val movie: Movie? = null,
     val tab: CatalogTab = CatalogTab.All,
     val featuredMovie: Movie? = null,
-    val stream: AddonStream? = null,
+    val streamCandidates: List<AddonStream> = emptyList(),
     val episode: EpisodeSelection? = null,
+    val backdropUrl: String? = null,
+    val showMovieSources: Movie? = null,
 )
 private data class EpisodeSelection(val series: Movie, val episode: TvEpisode)
 
@@ -157,7 +169,9 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
     var selected by remember { mutableStateOf<Movie?>(null) }
     var detailMovie by remember { mutableStateOf<Movie?>(null) }
     var selectedEpisode by remember { mutableStateOf<EpisodeSelection?>(null) }
-    var activeStream by remember { mutableStateOf<AddonStream?>(null) }
+    var activeStreamCandidates by remember { mutableStateOf(emptyList<AddonStream>()) }
+    var activeBackdropUrl by remember { mutableStateOf<String?>(null) }
+    var showMovieSources by remember { mutableStateOf<Movie?>(null) }
     var showAddons by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
@@ -172,6 +186,7 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
     val token = BuildConfig.TMDB_READ_ACCESS_TOKEN
     val appContext = LocalContext.current
     val addonPrefs = remember(appContext) { appContext.getSharedPreferences("my_baze_addons", android.content.Context.MODE_PRIVATE) }
+    val appScope = rememberCoroutineScope()
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = {}
@@ -210,7 +225,14 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
         if (isStartup) onInitialLoadFinished()
         val startedAt = SystemClock.elapsedRealtime()
         loadCatalog()
-        val manifestUrls = addonPrefs.getStringSet("urls", emptySet()).orEmpty()
+        val defaultAddonUrls = setOf("https://v3-cinemeta.strem.fun/manifest.json")
+        val savedUrls = addonPrefs.getStringSet("urls", null)
+        val manifestUrls = if (savedUrls == null) {
+            addonPrefs.edit().putStringSet("urls", defaultAddonUrls).apply()
+            defaultAddonUrls
+        } else {
+            savedUrls
+        }
         installedAddonUrls = manifestUrls.toList().sorted()
         addonCatalogs = StremioAddonRepository().loadCatalogs(manifestUrls)
         if (addonCatalogs.isNotEmpty()) {
@@ -236,18 +258,20 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
     }
     BackHandler(enabled = showAddons) { showAddons = false; addonReloadVersion++ }
     BackHandler(enabled = showDownloads) { showDownloads = false }
+    BackHandler(enabled = showMovieSources != null) { showMovieSources = null }
     BackHandler(enabled = detailMovie != null) { detailMovie = null }
-    BackHandler(enabled = activeStream != null) { activeStream = null }
-    BackHandler(enabled = selectedEpisode != null && activeStream == null) { selectedEpisode = null }
+    BackHandler(enabled = activeStreamCandidates.isNotEmpty()) { activeStreamCandidates = emptyList(); activeBackdropUrl = null }
+    BackHandler(enabled = selectedEpisode != null && activeStreamCandidates.isEmpty()) { selectedEpisode = null }
 
     MaterialTheme {
         Surface(Modifier.fillMaxSize(), color = Color(0xFF101316)) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val compact = maxWidth < 600.dp
+            Box(Modifier.fillMaxSize()) {
+                val compact = LocalConfiguration.current.screenWidthDp.dp < 600.dp
                 val currentDetail = detailMovie
                 val targetPage = when {
-                    activeStream != null -> AppPage("playback", stream = activeStream)
+                    activeStreamCandidates.isNotEmpty() -> AppPage("playback", streamCandidates = activeStreamCandidates, backdropUrl = activeBackdropUrl)
                     selectedEpisode != null -> AppPage("episode-sources", episode = selectedEpisode)
+                    showMovieSources != null -> AppPage("movie-sources", showMovieSources = showMovieSources)
                     showAbout -> AppPage("about")
                     showAddons -> AppPage("addons")
                     showDownloads -> AppPage("downloads")
@@ -273,19 +297,40 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
                     label = "page-transition",
                 ) { page ->
                     when {
-                        page.route == "playback" && page.stream != null -> PlaybackScreen(page.stream) { activeStream = null }
+                        page.route == "playback" && page.streamCandidates.isNotEmpty() -> PlaybackScreen(page.streamCandidates, page.backdropUrl) { activeStreamCandidates = emptyList(); activeBackdropUrl = null }
                         page.route == "episode-sources" && page.episode != null -> EpisodeSourcesScreen(
                             selection = page.episode,
                             compact = compact,
                             token = token,
                             addonManifestUrls = installedAddonUrls,
                             onBack = { selectedEpisode = null },
-                            onPlayStream = { activeStream = it },
+                            onPlayStream = { activeStreamCandidates = listOf(it); activeBackdropUrl = page.episode.series.backdropUrl },
+                            onAutoPlayStreams = { streams ->
+                                appScope.launch {
+                                    activeStreamCandidates = rankAutoPlayCandidates(streams)
+                                    activeBackdropUrl = page.episode.series.backdropUrl
+                                }
+                            },
+                        )
+                        page.route == "movie-sources" && page.showMovieSources != null -> MovieSourcesScreen(
+                            movie = page.showMovieSources,
+                            compact = compact,
+                            addonManifestUrls = installedAddonUrls,
+                            token = token,
+                            onBack = { showMovieSources = null },
+                            onPlayStream = { activeStreamCandidates = listOf(it); activeBackdropUrl = page.showMovieSources.backdropUrl },
+                            onAutoPlayStreams = { streams ->
+                                appScope.launch {
+                                    activeStreamCandidates = rankAutoPlayCandidates(streams)
+                                    activeBackdropUrl = page.showMovieSources.backdropUrl
+                                }
+                            },
                         )
                         page.route == "about" -> AboutAppScreen(compact) { showAbout = false }
                         page.route == "addons" -> AddonsScreen(compact) { showAddons = false; addonReloadVersion++ }
                         page.route == "downloads" -> DownloadsScreen(compact, onBack = { showDownloads = false }) { title, filePath ->
-                            activeStream = AddonStream("Downloaded", title, filePath, null, null, null, emptyList(), emptyMap(), null, true, null)
+                            activeStreamCandidates = listOf(AddonStream("Downloaded", title, filePath, null, null, null, emptyList(), emptyMap(), null, true, null))
+                            activeBackdropUrl = null
                         }
                         page.route == "detail" && page.movie != null -> MovieDetails(
                             movie = page.movie,
@@ -293,7 +338,14 @@ private fun MyBazeApp(onInitialLoadFinished: () -> Unit) {
                             token = token,
                             addonManifestUrls = installedAddonUrls,
                             onBack = { detailMovie = null },
-                            onPlayStream = { activeStream = it },
+                            onPlayStream = { activeStreamCandidates = listOf(it); activeBackdropUrl = page.movie.backdropUrl },
+                            onAutoPlayStreams = { streams ->
+                                appScope.launch {
+                                    activeStreamCandidates = rankAutoPlayCandidates(streams)
+                                    activeBackdropUrl = page.movie.backdropUrl
+                                }
+                            },
+                            onOpenSources = { showMovieSources = it },
                             onOpenEpisode = { selectedEpisode = EpisodeSelection(page.movie, it) },
                         )
                         else -> {
@@ -801,18 +853,22 @@ private fun AddonsScreen(compact: Boolean, onBack: () -> Unit) {
             placeholder = { Text("https://your-addon.example/manifest.json") },
         )
         Spacer(Modifier.height(10.dp))
-        Button(onClick = {
-            val value = url.trim()
-            if (!value.startsWith("https://", ignoreCase = true) || !value.endsWith("manifest.json", ignoreCase = true)) {
-                message = "Enter an HTTPS URL ending in manifest.json."
-            } else {
-                val updated = (addonUrls + value).distinct().sorted()
-                prefs.edit().putStringSet("urls", updated.toSet()).apply()
-                addonUrls = updated
-                url = ""
-                message = "Add-on saved. Its catalogs will load when you return to browse."
-            }
-        }) { Text("ADD ADD-ON") }
+        Button(
+            onClick = {
+                val value = url.trim()
+                if (!value.startsWith("https://", ignoreCase = true) || !value.endsWith("manifest.json", ignoreCase = true)) {
+                    message = "Enter an HTTPS URL ending in manifest.json."
+                } else {
+                    val updated = (addonUrls + value).distinct().sorted()
+                    prefs.edit().putStringSet("urls", updated.toSet()).apply()
+                    addonUrls = updated
+                    url = ""
+                    message = "Add-on saved. Its catalogs will load when you return to browse."
+                }
+            },
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+            shape = RoundedCornerShape(10.dp),
+        ) { Text("ADD ADD-ON", color = Color(0xFF101316), fontWeight = FontWeight.Bold) }
         message?.let { Text(it, color = Color(0xFFB4F0C0), modifier = Modifier.padding(top = 10.dp)) }
         Spacer(Modifier.height(18.dp))
         Column(
@@ -824,18 +880,30 @@ private fun AddonsScreen(compact: Boolean, onBack: () -> Unit) {
             Text("Tap a service preset to load the Torrentio manifest URL template:", color = Color(0xFFB9C0C4), fontSize = 12.sp)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    url = "https://torrentio.strem.fun/realdebrid=YOUR_API_KEY/manifest.json"
-                    message = "Replace YOUR_API_KEY with your Real-Debrid API key, then tap ADD ADD-ON."
-                }) { Text("Real-Debrid", fontSize = 11.sp) }
-                Button(onClick = {
-                    url = "https://torrentio.strem.fun/alldebrid=YOUR_API_KEY/manifest.json"
-                    message = "Replace YOUR_API_KEY with your AllDebrid API key, then tap ADD ADD-ON."
-                }) { Text("AllDebrid", fontSize = 11.sp) }
-                Button(onClick = {
-                    url = "https://torrentio.strem.fun/premiumize=YOUR_API_KEY/manifest.json"
-                    message = "Replace YOUR_API_KEY with your Premiumize API key, then tap ADD ADD-ON."
-                }) { Text("Premiumize", fontSize = 11.sp) }
+                Button(
+                    onClick = {
+                        url = "https://torrentio.strem.fun/realdebrid=YOUR_API_KEY/manifest.json"
+                        message = "Replace YOUR_API_KEY with your Real-Debrid API key, then tap ADD ADD-ON."
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                    shape = RoundedCornerShape(8.dp),
+                ) { Text("Real-Debrid", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                Button(
+                    onClick = {
+                        url = "https://torrentio.strem.fun/alldebrid=YOUR_API_KEY/manifest.json"
+                        message = "Replace YOUR_API_KEY with your AllDebrid API key, then tap ADD ADD-ON."
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                    shape = RoundedCornerShape(8.dp),
+                ) { Text("AllDebrid", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                Button(
+                    onClick = {
+                        url = "https://torrentio.strem.fun/premiumize=YOUR_API_KEY/manifest.json"
+                        message = "Replace YOUR_API_KEY with your Premiumize API key, then tap ADD ADD-ON."
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                    shape = RoundedCornerShape(8.dp),
+                ) { Text("Premiumize", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -904,7 +972,11 @@ private fun DownloadsScreen(compact: Boolean, onBack: () -> Unit, onPlayFile: (S
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (task.status == "Completed" && task.localFilePath != null) {
-                            Button(onClick = { onPlayFile(task.title, task.localFilePath!!) }) { Text("PLAY OFFLINE") }
+                            Button(
+                                onClick = { onPlayFile(task.title, task.localFilePath!!) },
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("PLAY OFFLINE", color = Color(0xFF101316), fontWeight = FontWeight.Bold) }
                         }
                         Button(
                             onClick = { downloadManager.cancelTask(task.id) },
@@ -973,6 +1045,10 @@ private fun Hero(movie: Movie, compact: Boolean) {
 @Composable
 private fun MovieCard(movie: Movie, compact: Boolean, isSelected: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val titleUpper = movie.title.uppercase(Locale.ROOT)
+    val isCam = titleUpper.contains("CAM") || titleUpper.contains("TS") || titleUpper.contains("TELESYNC") || titleUpper.contains("CAMRIP") || titleUpper.contains("HD-TS")
+    val isCinema = movie.isInCinemas && !movie.type.contains("TV", ignoreCase = true)
+
     Column(
         Modifier.width(if (compact) 116.dp else 142.dp).onFocusChanged { focused = it.isFocused }
             .focusable().clickable(onClick = onClick)
@@ -984,6 +1060,25 @@ private fun MovieCard(movie: Movie, compact: Boolean, isSelected: Boolean, onCli
                 AsyncImage(model = movie.posterUrl, contentDescription = "Poster for ${movie.title}", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Text(movie.title.take(1), color = Color.White.copy(alpha = 0.75f), fontWeight = FontWeight.Black, fontSize = 48.sp)
+            }
+            if (isCam) {
+                Text(
+                    "CAM",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFFD32F2F)).padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            } else if (isCinema) {
+                Text(
+                    "CINEMA",
+                    color = Color(0xFF101316),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFFB4F0C0)).padding(horizontal = 5.dp, vertical = 2.dp),
+                )
             }
         }
         Spacer(Modifier.height(7.dp))
@@ -1000,6 +1095,8 @@ private fun MovieDetails(
     addonManifestUrls: List<String>,
     onBack: () -> Unit,
     onPlayStream: (AddonStream) -> Unit,
+    onAutoPlayStreams: (List<AddonStream>) -> Unit,
+    onOpenSources: (Movie) -> Unit,
     onOpenEpisode: (TvEpisode) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1090,7 +1187,9 @@ private fun MovieDetails(
             }
         }
     }
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState())) {
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(scrollState)) {
         Box(
             Modifier.fillMaxWidth().height(if (compact) 330.dp else 520.dp)
                 .background(Color(0xFF23333A)),
@@ -1119,6 +1218,72 @@ private fun MovieDetails(
             Text("Overview", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(movie.description.ifBlank { "No overview is available for this title yet." }, color = Color(0xFFD0D7DA), fontSize = if (compact) 14.sp else 17.sp)
+
+            Spacer(Modifier.height(16.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF172026)).border(1.dp, Color(0xFF32424A), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Text(
+                    "The system will automatically select the best quality and seeders for your network.",
+                    color = Color(0xFFD8E6E9), fontSize = 13.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                if (!isSeries) {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { if (addonStreams.isNotEmpty()) onAutoPlayStreams(addonStreams) },
+                            enabled = !streamsLoading && addonStreams.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(if (streamsLoading) "Checking..." else "▶ Play", color = Color(0xFF101316), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                if (trailerUrl != null) {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl)))
+                                }
+                            },
+                            enabled = trailerUrl != null,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("▶ Trailer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+
+                        Button(
+                            onClick = { onOpenSources(movie) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("≡ Sources", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            if (trailerUrl != null) {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl)))
+                            }
+                        },
+                        enabled = trailerUrl != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("▶ Play Trailer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
             if (isSeries) {
                 Spacer(Modifier.height(24.dp))
                 Text("Episodes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -1184,78 +1349,161 @@ private fun MovieDetails(
                     }
                 }
             }
-            Spacer(Modifier.height(18.dp))
-            if (trailerUrl != null) {
-                Text("Trailer", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-                EmbeddedTrailer(trailerUrl!!, compact)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Open in YouTube",
-                    Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl))) }.padding(vertical = 8.dp),
-                    color = Color(0xFFB4F0C0), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        }
+    }
+}
+
+@Composable
+private fun MovieSourcesScreen(
+    movie: Movie,
+    compact: Boolean,
+    addonManifestUrls: List<String>,
+    token: String,
+    onBack: () -> Unit,
+    onPlayStream: (AddonStream) -> Unit,
+    onAutoPlayStreams: (List<AddonStream>) -> Unit,
+) {
+    val context = LocalContext.current
+    var streams by remember(movie.id, addonManifestUrls) { mutableStateOf(emptyList<AddonStream>()) }
+    var loading by remember(movie.id, addonManifestUrls) { mutableStateOf(addonManifestUrls.isNotEmpty()) }
+    var message by remember(movie.id, addonManifestUrls) { mutableStateOf<String?>(null) }
+    var selectedFilter by remember { mutableStateOf("All") }
+
+    LaunchedEffect(movie, addonManifestUrls, token) {
+        streams = emptyList()
+        if (addonManifestUrls.isEmpty()) {
+            loading = false
+            message = "Add a stream add-on from the menu to find sources."
+            return@LaunchedEffect
+        }
+        loading = true
+        message = null
+        try {
+            val imdbId = if (movie.sourceAddonManifest == null && token.isNotBlank()) {
+                runCatching { TmdbCatalogRepository(token).externalImdbId(movie) }.getOrNull()
+            } else null
+            streams = StremioAddonRepository().loadStreams(movie, addonManifestUrls, imdbId)
+            if (streams.isEmpty()) message = "No add-on sources were returned for this title."
+        } catch (_: Exception) {
+            message = "Sources could not be loaded. Check your connection."
+        } finally {
+            loading = false
+        }
+    }
+
+    val filters = listOf("All", "4K", "2K", "1080p", "720p", "480p", "360p", "Cam")
+    val filteredStreams = streams.filter { stream ->
+        if (selectedFilter == "All") true
+        else if (selectedFilter == "Cam") {
+            val title = stream.title.uppercase(Locale.ROOT)
+            title.contains("CAM") || title.contains("TELESYNC") || title.contains("TS") || title.contains("CAMRIP")
+        } else {
+            stream.resolution.equals(selectedFilter, ignoreCase = true)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF101316)).verticalScroll(rememberScrollState())
+            .padding(horizontal = if (compact) 18.dp else 48.dp, vertical = 20.dp),
+    ) {
+        BackArrowButton(onBack)
+        Spacer(Modifier.height(18.dp))
+        Text(movie.title, color = Color.White, fontSize = if (compact) 24.sp else 32.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("Available stream sources & filters", color = Color(0xFF9BA5AA), fontSize = 13.sp)
+        Spacer(Modifier.height(16.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filters) { filter ->
+                CatalogTabButton(
+                    label = filter,
+                    selected = selectedFilter == filter,
+                    compact = compact,
+                    onClick = { selectedFilter = filter },
                 )
-            } else if (trailerLoading) {
-                Text("Finding trailer…", color = Color(0xFFB4F0C0), fontSize = 14.sp)
-            } else {
-                Text(trailerMessage ?: "No trailer is available for this title.", color = Color(0xFF9BA5AA), fontSize = 14.sp)
             }
-            if (!isSeries) {
-                Spacer(Modifier.height(22.dp))
-                Text("Available sources", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                when {
-                    streamsLoading -> Text("Checking your add-ons…", color = Color(0xFFB4F0C0), fontSize = 14.sp)
-                    streamsMessage != null -> Text(streamsMessage.orEmpty(), color = Color(0xFF9BA5AA), fontSize = 14.sp)
-                    else -> addonStreams.forEachIndexed { index, stream ->
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1B2327)).padding(14.dp),
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF1B3128)).border(1.dp, Color(0xFFB4F0C0), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("▶ AUTO PLAY", color = Color(0xFFB4F0C0), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Auto-selects best 480p / seeder stream for this title", color = Color(0xFFD8E6E9), fontSize = 11.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Button(
+                onClick = { if (streams.isNotEmpty()) onAutoPlayStreams(streams) },
+                enabled = !loading && streams.isNotEmpty(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(if (loading) "CHECKING..." else "PLAY NOW", color = Color(0xFF101316), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        when {
+            loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = Color(0xFFB4F0C0), strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Checking installed add-ons…", color = Color(0xFFB4F0C0), fontSize = 14.sp)
+            }
+            message != null -> Text(message.orEmpty(), color = Color(0xFF9BA5AA), fontSize = 14.sp)
+            filteredStreams.isEmpty() -> Text("No sources match filter '$selectedFilter'.", color = Color(0xFF9BA5AA), fontSize = 14.sp)
+            else -> filteredStreams.forEachIndexed { index, stream ->
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1B2327)).padding(14.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(stream.addonName, color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (index == 0 && selectedFilter == "All") Text("TOP MATCH", color = Color(0xFFB4F0C0), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(stream.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(stream.addonName, color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            if (index == 0) {
-                                Text("★ TOP RECOMMENDED", color = Color(0xFFB4F0C0), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF1E3A2A)).padding(horizontal = 8.dp, vertical = 4.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(stream.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (stream.isDebrid) {
-                                Text("⚡ DEBRID (INSTANT)", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF1B3B2B)).padding(horizontal = 7.dp, vertical = 3.dp))
-                            }
-                            stream.seeders?.let { seeders ->
-                                val isHighSeeders = seeders >= 20
-                                Text("👤 $seeders seeders", color = if (isHighSeeders) Color(0xFFB4F0C0) else Color(0xFFFFC107), fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF263238)).padding(horizontal = 7.dp, vertical = 3.dp))
-                            }
-                            stream.resolution?.let { res ->
-                                Text("📺 $res", color = Color(0xFFD8E6E9), fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFF2B373E)).padding(horizontal = 7.dp, vertical = 3.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            when {
-                                stream.url != null -> Button(onClick = { onPlayStream(stream) }) { Text("PLAY") }
-                                stream.externalUrl != null -> Button(onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(stream.externalUrl)))
-                                }) { Text("OPEN SOURCE") }
-                                stream.infoHash != null -> Button(onClick = { onPlayStream(stream) }) { Text("PLAY TORRENT") }
+                        if (stream.url != null || stream.infoHash != null) {
+                            Button(
+                                onClick = { onPlayStream(stream) },
+                                modifier = Modifier.weight(1f),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("▶ Play", color = Color(0xFF101316), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                             val downloadManager = remember(context) { TorrentDownloadManager.get(context) }
                             var downloadStarted by remember(stream) { mutableStateOf(false) }
                             Button(
                                 onClick = {
                                     downloadManager.startDownload(stream)
-                                    downloadStarted = stream.infoHash != null || stream.url != null
+                                    downloadStarted = true
                                 },
-                                enabled = stream.infoHash != null || stream.url != null,
-                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23353A)),
+                                modifier = Modifier.weight(1f),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                                shape = RoundedCornerShape(10.dp),
                             ) {
-                                Text(if (downloadStarted) "DOWNLOADING..." else "DOWNLOAD", color = Color(0xFFB4F0C0))
+                                Text(if (downloadStarted) "Downloading..." else "↓ Download", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        } else if (stream.externalUrl != null) {
+                            Button(
+                                onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(stream.externalUrl))) },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Open Source", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
-                    }
                     }
                 }
             }
@@ -1271,6 +1519,7 @@ private fun EpisodeSourcesScreen(
     addonManifestUrls: List<String>,
     onBack: () -> Unit,
     onPlayStream: (AddonStream) -> Unit,
+    onAutoPlayStreams: (List<AddonStream>) -> Unit,
 ) {
     val context = LocalContext.current
     val series = selection.series
@@ -1341,6 +1590,28 @@ private fun EpisodeSourcesScreen(
             Spacer(Modifier.height(16.dp))
             Text(episode.overview, color = Color(0xFFB9C0C4), fontSize = 14.sp)
         }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF1B3128)).border(1.dp, Color(0xFFB4F0C0), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("▶ AUTO PLAY EPISODE", color = Color(0xFFB4F0C0), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("Auto-selects 480p / best seeder stream for S${episode.seasonNumber} E${episode.number}", color = Color(0xFFD8E6E9), fontSize = 11.sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Button(
+                onClick = { if (streams.isNotEmpty()) onAutoPlayStreams(streams) },
+                enabled = !loading && streams.isNotEmpty(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(if (loading) "CHECKING..." else "PLAY NOW", color = Color(0xFF101316), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
         Spacer(Modifier.height(24.dp))
         Text("Available add-on sources", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
@@ -1365,16 +1636,41 @@ private fun EpisodeSourcesScreen(
                     Spacer(Modifier.height(5.dp))
                     Text(stream.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        stream.resolution?.let { Text(it, color = Color(0xFFD8E6E9), fontSize = 12.sp) }
-                        stream.seeders?.let { Text("$it seeders", color = if (it >= 20) Color(0xFFB4F0C0) else Color(0xFFFFC107), fontSize = 12.sp) }
-                        if (stream.isDebrid) Text("INSTANT", color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (stream.url != null || stream.infoHash != null) {
-                            Button(onClick = { onPlayStream(stream) }) { Text("PLAY") }
-                            Button(onClick = { TorrentDownloadManager.get(context).startDownload(stream) }) { Text("DOWNLOAD") }
+                            Button(
+                                onClick = { onPlayStream(stream) },
+                                modifier = Modifier.weight(1f),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFB4F0C0)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("▶ Play", color = Color(0xFF101316), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            val downloadManager = remember(context) { TorrentDownloadManager.get(context) }
+                            var downloadStarted by remember(stream) { mutableStateOf(false) }
+                            Button(
+                                onClick = {
+                                    downloadManager.startDownload(stream)
+                                    downloadStarted = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(if (downloadStarted) "Downloading..." else "↓ Download", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
                         } else if (stream.externalUrl != null) {
-                            Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(stream.externalUrl))) }) { Text("OPEN SOURCE") }
+                            Button(
+                                onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(stream.externalUrl))) },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF23333A)),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("Open Source", color = Color(0xFFB4F0C0), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -1385,7 +1681,7 @@ private fun EpisodeSourcesScreen(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
+private fun PlaybackScreen(candidates: List<AddonStream>, backdropUrl: String?, onBack: () -> Unit) {
     val context = LocalContext.current
     val activity = remember(context) { context.findHostActivity() }
     DisposableEffect(activity) {
@@ -1407,13 +1703,20 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
             if (activity != null && previousOrientation != null) activity.requestedOrientation = previousOrientation
         }
     }
+    var candidateIndex by remember(candidates) { mutableIntStateOf(0) }
+    val stream = candidates.getOrElse(candidateIndex) { candidates.first() }
     var playbackLandscape by remember(activity) { mutableStateOf(true) }
     var showPlaybackChrome by remember(stream) { mutableStateOf(false) }
     var torrentSession by remember(stream) { mutableStateOf<TorrentPlaybackSession?>(null) }
     var useVlcFallback by remember(stream) { mutableStateOf(false) }
     var torrentLoading by remember(stream) { mutableStateOf(stream.url == null && stream.infoHash != null) }
     var playbackMessage by remember(stream) {
-        mutableStateOf(if (stream.url == null && stream.infoHash != null) "Preparing torrent stream…" else null)
+        mutableStateOf(
+            if (stream.url == null && stream.infoHash != null) {
+                if (candidates.size > 1) "Testing source ${candidateIndex + 1} of ${candidates.size} (${stream.title})…"
+                else "Preparing torrent stream…"
+            } else null,
+        )
     }
     val rawMediaUrl = if (stream.infoHash != null) torrentSession?.url else stream.url
     val mediaUrl = rawMediaUrl?.let { path ->
@@ -1423,20 +1726,51 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
         }
     }
     var playbackError by remember(mediaUrl) { mutableStateOf<String?>(null) }
+
+    fun advanceCandidate(reason: String) {
+        if (candidateIndex + 1 < candidates.size) {
+            candidateIndex++
+            useVlcFallback = false
+            playbackError = null
+            torrentSession?.close()
+            torrentSession = null
+        } else {
+            playbackError = reason
+        }
+    }
+
     LaunchedEffect(stream) {
         if (stream.url == null && stream.infoHash != null) {
-            playbackMessage = "Connecting to torrent peers and loading metadata…"
+            playbackMessage = if (candidates.size > 1) "Testing stream ${candidateIndex + 1}/${candidates.size} (${stream.title})…" else "Connecting to torrent peers and loading metadata…"
             try {
-                torrentSession = TorrentPlaybackEngine(context).start(stream) { status -> playbackMessage = status }
+                coroutineScope {
+                    val timeoutJob = launch {
+                        delay(12_000)
+                        if (torrentSession == null && candidateIndex + 1 < candidates.size) {
+                            advanceCandidate("Source ${candidateIndex + 1} timed out searching peers.")
+                        }
+                    }
+                    val session = TorrentPlaybackEngine(context).start(stream) { status -> playbackMessage = status }
+                    timeoutJob.cancel()
+                    torrentSession = session
+                }
                 torrentLoading = false
                 playbackMessage = null
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 torrentLoading = false
-                playbackMessage = error.message ?: "This torrent source could not be started."
+                if (candidateIndex + 1 < candidates.size) {
+                    advanceCandidate("Candidate ${candidateIndex + 1} failed: ${error.message ?: "Unavailable"}")
+                } else {
+                    playbackMessage = error.message ?: "This torrent source could not be started."
+                }
             } catch (error: LinkageError) {
                 torrentLoading = false
-                playbackMessage = "The native playback engine could not start: ${error.message ?: "missing or incompatible native library"}"
+                if (candidateIndex + 1 < candidates.size) {
+                    advanceCandidate("Candidate engine error")
+                } else {
+                    playbackMessage = "The native playback engine could not start: ${error.message ?: "missing or incompatible native library"}"
+                }
             }
         }
     }
@@ -1449,12 +1783,12 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(30_000)
-            .setReadTimeoutMs(120_000)
+            .setConnectTimeoutMs(45_000)
+            .setReadTimeoutMs(180_000)
             .setDefaultRequestProperties(stream.requestHeaders)
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 2_500, 5_000)
+            .setBufferDurationsMs(15_000, 90_000, 1_200, 3_000)
             .build()
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
@@ -1471,6 +1805,10 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
                         if (decoderFailure) {
                             useVlcFallback = true
                             playbackError = null
+                            return
+                        }
+                        if (candidateIndex + 1 < candidates.size) {
+                            advanceCandidate(error.message ?: "Stream candidate failed")
                             return
                         }
                         playbackError = buildString {
@@ -1490,6 +1828,7 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
                 prepare()
             }
     }
+    var showSourceSelector by remember { mutableStateOf(false) }
     val activePlayer = player
     DisposableEffect(activePlayer) {
         onDispose { activePlayer?.release() }
@@ -1497,7 +1836,7 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when {
             useVlcFallback && mediaUrl != null -> VlcFallbackPlayer(mediaUrl, stream.requestHeaders) { showPlaybackChrome = it }
-            player != null -> AndroidView(
+            player != null && !torrentLoading -> AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { viewContext ->
                     PlayerView(viewContext).apply {
@@ -1514,16 +1853,34 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
                 },
                 update = { view -> view.player = player },
             )
-            else -> Column(
-                Modifier.fillMaxSize().background(Color(0xFF101316)).padding(horizontal = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (torrentLoading) {
-                    CircularProgressIndicator(color = Color(0xFFB4F0C0), strokeWidth = 3.dp)
-                    Spacer(Modifier.height(18.dp))
+            else -> Box(Modifier.fillMaxSize()) {
+                if (backdropUrl != null) {
+                    AsyncImage(model = backdropUrl, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)))
+                } else {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF101316)))
                 }
-                Text(playbackMessage ?: "This source cannot be played.", color = Color(0xFFB4F0C0), fontSize = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(color = Color(0xFFB4F0C0), strokeWidth = 3.dp, modifier = Modifier.size(52.dp))
+                    Spacer(Modifier.height(20.dp))
+                    Text(stream.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    Text(playbackMessage ?: "Buffering stream…", color = Color(0xFFB4F0C0), fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.height(18.dp))
+                    if (candidates.size > 1) {
+                        Button(
+                            onClick = { showSourceSelector = true },
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF20292D)),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Switch Quality / Source (${candidateIndex + 1}/${candidates.size})", color = Color(0xFFB4F0C0), fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
         AnimatedVisibility(
@@ -1542,14 +1899,63 @@ private fun PlaybackScreen(stream: AddonStream, onBack: () -> Unit) {
                     Text(stream.addonName, color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text(stream.title, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Button(onClick = {
-                    playbackLandscape = !playbackLandscape
-                    activity?.requestedOrientation = if (playbackLandscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                }) { Text("ROTATE") }
+                Button(
+                    onClick = { showSourceSelector = true },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFF20292D)),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("Quality / Sources", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         playbackError?.let { error ->
             Text(error, Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xE6101316)).padding(18.dp), color = Color(0xFFFFB4AB), fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+
+        if (showSourceSelector) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showSourceSelector = false },
+                containerColor = Color(0xFF171D21),
+                title = { Text("Quality & Sources", color = Color.White, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        candidates.forEachIndexed { idx, cand ->
+                            val isSelected = idx == candidateIndex
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) Color(0xFF1E3A2A) else Color(0xFF20292D))
+                                    .clickable {
+                                        candidateIndex = idx
+                                        showSourceSelector = false
+                                        useVlcFallback = false
+                                        playbackError = null
+                                        torrentSession?.close()
+                                        torrentSession = null
+                                    }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(cand.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        cand.resolution?.let { Text(it, color = Color(0xFFB4F0C0), fontSize = 11.sp) }
+                                        cand.seeders?.let { Text("$it seeders", color = Color(0xFF9BA5AA), fontSize = 11.sp) }
+                                        cand.fileSizeMb?.let { sz -> Text("${String.format(Locale.ROOT, "%.1f", sz / 1024f)} GB", color = Color(0xFF9BA5AA), fontSize = 11.sp) }
+                                    }
+                                }
+                                if (isSelected) {
+                                    Text("ACTIVE", color = Color(0xFFB4F0C0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { showSourceSelector = false }) { Text("Close") }
+                },
+            )
         }
     }
 }
@@ -1690,89 +2096,7 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     else -> null
 }
 
-@Composable
-private fun EmbeddedTrailer(url: String, compact: Boolean) {
-    val context = LocalContext.current
-    val videoId = Uri.parse(url).getQueryParameter("v") ?: return
-    AndroidView(
-        modifier = Modifier.fillMaxWidth().height(if (compact) 220.dp else 400.dp)
-            .clip(RoundedCornerShape(14.dp)).background(Color.Black),
-        factory = { viewContext ->
-            WebView(viewContext).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                webViewClient = WebViewClient()
-                val activity = context.findActivity()
-                webChromeClient = activity?.let { FullscreenTrailerChromeClient(it) } ?: WebChromeClient()
-                val html = """
-                    <!doctype html>
-                    <html style="width:100%;height:100%"><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1"></head>
-                    <body style="width:100%;height:100%;margin:0;background:#000;overflow:hidden">
-                    <iframe src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com"
-                      title="Movie trailer" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                      referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
-                    </body></html>
-                """.trimIndent()
-                loadDataWithBaseURL("https://www.youtube.com/", html, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { webView ->
-            (webView.webChromeClient as? FullscreenTrailerChromeClient)?.exitFullscreen()
-            webView.stopLoading()
-            webView.destroy()
-        },
-    )
-}
 
-private class FullscreenTrailerChromeClient(private val activity: Activity) : WebChromeClient() {
-    private var customView: View? = null
-    private var customViewCallback: CustomViewCallback? = null
-    private var previousSystemUiVisibility: Int = 0
-
-    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-        if (customView != null) {
-            callback.onCustomViewHidden()
-            return
-        }
-        val decor = activity.window.decorView as ViewGroup
-        customView = view
-        customViewCallback = callback
-        previousSystemUiVisibility = decor.systemUiVisibility
-        @Suppress("DEPRECATION")
-        run {
-            decor.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                )
-        }
-        decor.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-    }
-
-    override fun onHideCustomView() = exitFullscreen()
-
-    fun exitFullscreen() {
-        val view = customView ?: return
-        (activity.window.decorView as ViewGroup).removeView(view)
-        @Suppress("DEPRECATION")
-        run { activity.window.decorView.systemUiVisibility = previousSystemUiVisibility }
-        customView = null
-        customViewCallback?.onCustomViewHidden()
-        customViewCallback = null
-    }
-}
-
-private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is android.content.ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 @Composable
 private fun BackArrowButton(onClick: () -> Unit) {

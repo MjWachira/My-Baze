@@ -31,6 +31,7 @@ data class AddonStream(
     val seeders: Int? = null,
     val isDebrid: Boolean = false,
     val resolution: String? = null,
+    val fileSizeMb: Float? = null,
 )
 
 class StremioAddonRepository {
@@ -164,6 +165,7 @@ class StremioAddonRepository {
                             val seeders = extractSeeders(title)
                             val isDebrid = detectDebrid(title, rawUrl)
                             val resolution = extractResolution(title)
+                            val fileSizeMb = extractFileSizeMb(title)
                             add(
                                 AddonStream(
                                     addonName = addonName,
@@ -181,6 +183,7 @@ class StremioAddonRepository {
                                     seeders = seeders,
                                     isDebrid = isDebrid,
                                     resolution = resolution,
+                                    fileSizeMb = fileSizeMb,
                                 ),
                             )
                         }
@@ -344,6 +347,13 @@ class StremioAddonRepository {
         "movie" -> "movie"
         "series", "tv" -> "series"
         else -> null
+    }
+
+    private fun extractFileSizeMb(text: String): Float? {
+        val match = Regex("(?i)(\\d+(?:\\.\\d+)?)\\s*(GB|MB)").find(text) ?: return null
+        val value = match.groupValues[1].toFloatOrNull() ?: return null
+        val unit = match.groupValues[2].uppercase(Locale.ROOT)
+        return if (unit == "GB") value * 1024f else value
     }
 
     private fun extractInfoHashFromMagnet(url: String): String? {
