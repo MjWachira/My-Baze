@@ -40,4 +40,4 @@ You can use the following Stremio-compatible add-on manifests in the app's Add-o
 1. Choose a metadata provider and attribution approach.
 2. Add a catalog repository and loading/search states.
 3. Choose a verified public-domain/openly licensed or user-owned source for playback.
-4. Add Media3 playback; later, evaluate adaptive renditions and an authorized peer delivery layer.
+4. Add Media3 playback; later, evaluate adaptive renditions and an authorized peer delivery layer
