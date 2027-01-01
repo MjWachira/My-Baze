@@ -32,6 +32,7 @@ data class AddonStream(
     val isDebrid: Boolean = false,
     val resolution: String? = null,
     val fileSizeMb: Float? = null,
+    val isCam: Boolean = false,
 )
 
 class StremioAddonRepository {
@@ -166,6 +167,7 @@ class StremioAddonRepository {
                             val isDebrid = detectDebrid(title, rawUrl)
                             val resolution = extractResolution(title)
                             val fileSizeMb = extractFileSizeMb(title)
+                            val isCam = detectCam(title)
                             add(
                                 AddonStream(
                                     addonName = addonName,
@@ -184,6 +186,7 @@ class StremioAddonRepository {
                                     isDebrid = isDebrid,
                                     resolution = resolution,
                                     fileSizeMb = fileSizeMb,
+                                    isCam = isCam,
                                 ),
                             )
                         }
@@ -354,6 +357,11 @@ class StremioAddonRepository {
         val value = match.groupValues[1].toFloatOrNull() ?: return null
         val unit = match.groupValues[2].uppercase(Locale.ROOT)
         return if (unit == "GB") value * 1024f else value
+    }
+
+    private fun detectCam(title: String): Boolean {
+        val upper = title.uppercase(Locale.ROOT)
+        return upper.contains("CAM") || upper.contains("TS") || upper.contains("TELESYNC") || upper.contains("CAMRIP") || upper.contains("HD-TS")
     }
 
     private fun extractInfoHashFromMagnet(url: String): String? {

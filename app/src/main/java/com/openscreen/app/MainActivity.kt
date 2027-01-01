@@ -1467,7 +1467,15 @@ private fun MovieSourcesScreen(
                     }
                     Spacer(Modifier.height(5.dp))
                     Text(stream.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (stream.isCam) {
+                            Text("CAM", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFD32F2F)).padding(horizontal = 7.dp, vertical = 3.dp))
+                        }
+                        stream.resolution?.let { Text(it, color = Color(0xFFD8E6E9), fontSize = 12.sp) }
+                        stream.seeders?.let { Text("$it seeders", color = if (it >= 20) Color(0xFFB4F0C0) else Color(0xFFFFC107), fontSize = 12.sp) }
+                        if (stream.isDebrid) Text("INSTANT", color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1635,7 +1643,15 @@ private fun EpisodeSourcesScreen(
                     }
                     Spacer(Modifier.height(5.dp))
                     Text(stream.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (stream.isCam) {
+                            Text("CAM", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFD32F2F)).padding(horizontal = 7.dp, vertical = 3.dp))
+                        }
+                        stream.resolution?.let { Text(it, color = Color(0xFFD8E6E9), fontSize = 12.sp) }
+                        stream.seeders?.let { Text("$it seeders", color = if (it >= 20) Color(0xFFB4F0C0) else Color(0xFFFFC107), fontSize = 12.sp) }
+                        if (stream.isDebrid) Text("INSTANT", color = Color(0xFFB4F0C0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(top = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
